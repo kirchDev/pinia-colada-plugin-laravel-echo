@@ -31,7 +31,7 @@ Trap: `queryCache.ensure()` assigns a **fresh options object on every call**, so
 - **Tests sit beside the source** (`src/*.spec.ts`); Echo is a hand-written double against the `EchoLike` interface.
 - **Hooks**: husky runs `lint-staged` and `commitlint`. Conventional Commits; never `--no-verify` unless asked.
 - **Public API**: `UseQueryEchoOptions`, `EchoEventContext`, `EchoLike`, `EchoChannelVisibility`. Widening is `feat`, narrowing `feat!`.
-- **Releases**: release-please from `main` (`release-please-config.json`); `release-please.yml` also publishes to npm via Trusted Publishing (OIDC) — there is no `NPM_TOKEN`.
+- **Releases**: release-please from `main` (`release-please-config.json`); `release.yml` also publishes to npm via Trusted Publishing (OIDC) — there is no `NPM_TOKEN`.
 - **Public repo**: CodeQL stays, MIT (`"private"` must stay unset — it publishes), the Discord links in `.github/ISSUE_TEMPLATE/config.yml` stay.
 - **READMEs** follow the `/write-readme` house style.
 
