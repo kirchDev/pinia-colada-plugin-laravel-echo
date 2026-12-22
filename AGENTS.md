@@ -2,7 +2,7 @@
 
 `@kirchdev/pinia-colada-plugin-laravel-echo` is a **Pinia Colada plugin published to npm**: it subscribes a query's cache entry to Laravel Echo while the entry lives, leaves when it is removed, and treats the websocket connection itself as part of the cache's validity.
 
-The meta layer (lint, format, hooks, CI, CodeQL, Dependabot, release-please, templates) comes from `TitusKirch/scaffold`; `src/`, `tsdown` and `vitest` are this package's own. When unsure about a config choice, open a reference instead of inventing one: `../vite-plugin-iconify-bundle` for packaging (`package.json`, tsdown, release workflow, README), `../../TitusKirch/forgemap` for the meta layer.
+The meta layer (lint, format, hooks, CI, CodeQL, Dependabot, releases, templates) comes from `TitusKirch/scaffold`; `src/`, `tsdown` and `vitest` are this package's own. When unsure about a config choice, open a reference instead of inventing one: `../vite-plugin-iconify-bundle` for packaging (`package.json`, tsdown, release workflow, README), `../../TitusKirch/forgemap` for the meta layer.
 
 ## The plugin
 
@@ -31,17 +31,17 @@ Trap: `queryCache.ensure()` assigns a **fresh options object on every call**, so
 - **Tests sit beside the source** (`src/*.spec.ts`); Echo is a hand-written double against the `EchoLike` interface.
 - **Hooks**: husky runs `lint-staged` and `commitlint`. Conventional Commits; never `--no-verify` unless asked.
 - **Public API**: `UseQueryEchoOptions`, `EchoEventContext`, `EchoLike`, `EchoChannelVisibility`. Widening is `feat`, narrowing `feat!`.
-- **Releases**: release-please from `main` (`release-please-config.json`); `release.yml` also publishes to npm via Trusted Publishing (OIDC) — there is no `NPM_TOKEN`.
+- **Releases**: bumpthis from `main` (`bumpthis.toml`); `release.yml` also publishes to npm via Trusted Publishing (OIDC) — there is no `NPM_TOKEN`.
 - **Public repo**: CodeQL stays, MIT (`"private"` must stay unset — it publishes), the Discord links in `.github/ISSUE_TEMPLATE/config.yml` stay.
 - **READMEs** follow the `/write-readme` house style.
 
 ## Branching
 
-Branch off `dev`, PR into `dev`; `promotion-pr.yml` keeps a draft PR rolling `dev` into `main`. Merge that PR with a **merge commit, never a squash** — a squash hides the `feat:`/`fix:` commits from release-please. Going main-only: delete `promotion-pr.yml`, drop both `target-branch: 'dev'` lines in `.github/dependabot.yml`, set `pr.base` to `"main"` in `.tituskirch-skills.json`. `ci.yml` and `codeql.yml` must keep `dev` in their `pull_request` branches.
+Branch off `dev`, PR into `dev`; `promotion-pr.yml` keeps a draft PR rolling `dev` into `main`. Merge that PR with a **merge commit, never a squash** — a squash hides the `feat:`/`fix:` commits from bumpthis. Going main-only: delete `promotion-pr.yml`, drop both `target-branch: 'dev'` lines in `.github/dependabot.yml`, set `pr.base` to `"main"` in `.tituskirch-skills.json`. `ci.yml` and `codeql.yml` must keep `dev` in their `pull_request` branches.
 
 ## Workflows
 
-Every file in `.github/workflows/` is a stub calling a body in [`kirchDev/workflows`](https://github.com/kirchDev/workflows), pinned by commit SHA with the version as a comment (Dependabot bumps them). Never paste a body back in — add an input upstream or an own job beside the call (see that repo's `docs/1.guides/2.add-a-body.md`). A publishing job is gated on `needs.release-please.outputs.release-created`; a compiled language goes into `codeql.yml`'s `languages` input.
+Every file in `.github/workflows/` is a stub calling a body in [`kirchDev/workflows`](https://github.com/kirchDev/workflows) or, for the release, [`kirchDev/bumpthis`](https://github.com/kirchDev/bumpthis), pinned by commit SHA with the version as a comment (Dependabot bumps them). Never paste a body back in — add an input upstream or an own job beside the call (see that repo's `docs/1.guides/2.add-a-body.md`). A publishing job is gated on `needs.release.outputs.release-created`; a compiled language goes into `codeql.yml`'s `languages` input.
 
 ## Permission policy
 
