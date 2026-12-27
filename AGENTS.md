@@ -54,4 +54,4 @@ Every file in `.github/workflows/` is a stub calling a body in [`kirchDev/workfl
 
 ## Skills
 
-`.tituskirch-skills.json` configures the [TitusKirch skills](https://github.com/TitusKirch/skills); reconcile it with `/update-tituskirch-skills`. Install the skills with `pnpm dlx skills add TitusKirch/skills`; `pnpm skills:update` refreshes project-scoped ones.
+The [TitusKirch skills](https://github.com/TitusKirch/skills) use their defaults. Use `update-tituskirch-skills` to add repository preferences if needed. Install the skills with `pnpm dlx skills add TitusKirch/skills`. Run `pnpm skills:update` to refresh project-scoped skills.
