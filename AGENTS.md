@@ -37,7 +37,7 @@ Trap: `queryCache.ensure()` assigns a **fresh options object on every call**, so
 
 ## Branching
 
-Branch off `dev`, PR into `dev`; `promotion-pr.yml` keeps a draft PR rolling `dev` into `main`. Merge that PR with a **merge commit, never a squash** — a squash hides the `feat:`/`fix:` commits from bumpthis. Going main-only: delete `promotion-pr.yml`, drop both `target-branch: 'dev'` lines in `.github/dependabot.yml`, set `pr.base` to `"main"` in `.tituskirch-skills.json`. `ci.yml` and `codeql.yml` must keep `dev` in their `pull_request` branches.
+Branch off `dev`, PR into `dev`; `promotion-pr.yml` keeps a draft PR rolling `dev` into `main`. Merge that PR with a **merge commit, never a squash** — a squash hides the `feat:`/`fix:` commits from bumpthis. To use only `main`, delete `promotion-pr.yml` and drop both `target-branch: 'dev'` lines in `.github/dependabot.yml`. `ci.yml` and `codeql.yml` must keep `dev` in their `pull_request` branches.
 
 ## Workflows
 
@@ -54,4 +54,4 @@ Every file in `.github/workflows/` is a stub calling a body in [`kirchDev/workfl
 
 ## Skills
 
-`.tituskirch-skills.json` configures the [TitusKirch skills](https://github.com/TitusKirch/skills); reconcile it with `/tituskirch-skills-config`. Install the skills with `pnpm dlx skills add TitusKirch/skills`; `pnpm skills:update` refreshes project-scoped ones.
+`.tituskirch-skills.json` configures the [TitusKirch skills](https://github.com/TitusKirch/skills); reconcile it with `/update-tituskirch-skills`. Install the skills with `pnpm dlx skills add TitusKirch/skills`; `pnpm skills:update` refreshes project-scoped ones.
