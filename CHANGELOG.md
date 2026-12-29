@@ -1,5 +1,11 @@
 # Changelog
 
+# 0.2.0 (2026-12-29)
+
+## ⚠ BREAKING CHANGES
+
+- support Pinia Colada 2 and share Laravel Echo channels (#38, [c864e4f](https://github.com/kirchdev/pinia-colada-plugin-laravel-echo/commit/c864e4f4d60a33e4efcbd81f4c3988912df4104f))
+
 ## [0.1.1](https://github.com/kirchDev/pinia-colada-plugin-laravel-echo/compare/v0.1.0...v0.1.1) (2026-10-12)
 
 
