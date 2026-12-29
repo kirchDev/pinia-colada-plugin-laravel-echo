@@ -6,7 +6,7 @@ The meta layer (lint, format, hooks, CI, CodeQL, Dependabot, releases, templates
 
 ## The plugin
 
-1. **Subscription lifecycle** — `queryCache.$onAction` pairs `extend` (subscribe) with `remove` (leave). Channels are **reference-counted**: two entries may share one.
+1. **Subscription lifecycle** — `queryCache.$onAction` pairs `extend` (subscribe) with `remove` (leave). Channels are **reference-counted**: two entries may share one. With `echo.share()` (`laravel-echo` ≥ 2.6.5) the plugin holds the channel and releases that hold. Without it the plugin calls `leaveChannel()`.
 2. **Connection-aware validity** — via `connector.onConnectionChange`: while connected, `staleTime` is relaxed to `echo.staleTime`; on disconnect the query's own value returns; a *re*connect invalidates each entry exactly once.
 
 Settled decisions — do not quietly undo them (ADRs in `docs/99.adr/`):
@@ -15,12 +15,19 @@ Settled decisions — do not quietly undo them (ADRs in `docs/99.adr/`):
 - **The Echo instance is a factory option** — instance or getter, never a global; `() => null` makes SSR a no-op (ADR 0002).
 - **`EchoEventContext` is not generic over the query's data type**; its cache handles take their own type parameter. A _type surface_ test guards that installing the plugin does not make `UseQueryEntry` stricter. Method bivariance does not fix it — measured (ADR 0003).
 - **`staleTime` relaxation is opt-in per query**; reconnect invalidation is always on.
+- **Use `echo.share()` when the instance has it and keep the `leaveChannel()` fallback** (ADR 0004).
+
+Traps in the lifecycle hooks:
+
+- `remove` also fires for an entry that was removed earlier and replaced under the same key. Unbind only when `queryCache.get(key)` returns nothing.
+- A throwing `listen()` is rolled back through `unbind`, so the binding is stored before the listeners are registered.
+- `echo.share()` in `laravel-echo` 2.6.5 counts the hold before it opens the channel. The plugin opens the channel through its constructor first, so a failed open leaves no hold.
 
 Trap: `queryCache.ensure()` assigns a **fresh options object on every call**, so a relaxed `staleTime` on `entry.options` is lost on the next render. The plugin hooks `ensure` and re-applies, tracking the patched object's identity.
 
 ## Commands
 
-`pnpm check` is the gate (lint + format + typecheck + test + `check:policy`) and the only thing CI runs — add a check to that script, not to a workflow. Other scripts are in `package.json`; note `pnpm format` _checks_, `pnpm format:fix` writes. Tests mock Echo; no server needed.
+`pnpm check` is the gate (lint + format + typecheck + test + `check:policy`) and the only thing CI runs — add a check to that script, not to a workflow. Other scripts are in `package.json`; note `pnpm format` _checks_, `pnpm format:fix` writes. Tests need no server.
 
 ## Conventions
 
@@ -28,9 +35,10 @@ Trap: `queryCache.ensure()` assigns a **fresh options object on every call**, so
 - **oxc, not eslint/prettier**: `oxlint` / `oxfmt`, configs in `.oxlintrc.json` / `.oxfmtrc.json`.
 - **TypeScript, one build**: `tsdown` emits ESM + types only; `tsconfig.json` is `noEmit`. `erasableSyntaxOnly` is on — no enums, no parameter properties — so the meta scripts and `*.config.ts` run under Node's type stripping.
 - **Nothing is bundled**: `@pinia/colada`, `laravel-echo`, `vue` are peers in `deps.neverBundle`. Never bundle Echo.
-- **Tests sit beside the source** (`src/*.spec.ts`); Echo is a hand-written double against the `EchoLike` interface.
+- **Tests sit beside the source** (`src/*.spec.ts`). `index.spec.ts` uses a hand-written double against the `EchoLike` interface. `echo.spec.ts` runs the real `laravel-echo` on a fake Pusher client. Its shared-channel tests skip below `laravel-echo` 2.6.5, so keep the dev dependency at 2.6.5 or later.
+- **Peers**: `@pinia/colada` `^1.4.0 || ^2.0.0`, `laravel-echo` `^2.3.0`, `vue` `^3.5.0`. Colada 1.x rejects `invalidateQueries()` when a refetch fails, so the reconnect invalidation keeps its `.catch`.
 - **Hooks**: husky runs `lint-staged` and `commitlint`. Conventional Commits; never `--no-verify` unless asked.
-- **Public API**: `UseQueryEchoOptions`, `EchoEventContext`, `EchoLike`, `EchoChannelVisibility`. Widening is `feat`, narrowing `feat!`.
+- **Public API**: `UseQueryEchoOptions`, `EchoEventContext`, `EchoLike`, `EchoChannelLike`, `EchoSharedChannelLike`, `EchoChannelVisibility`. Widening is `feat`, narrowing `feat!`. New `EchoLike` members must be optional because consumers implement the interface in their test doubles.
 - **Releases**: bumpthis from `main` (`bumpthis.toml`); `release.yml` also publishes to npm via Trusted Publishing (OIDC) — there is no `NPM_TOKEN`.
 - **Public repo**: CodeQL stays, MIT (`"private"` must stay unset — it publishes), the Discord links in `.github/ISSUE_TEMPLATE/config.yml` stay.
 - **READMEs** follow the `/write-readme` house style.
