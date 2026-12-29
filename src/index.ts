@@ -21,6 +21,16 @@ export interface EchoChannelLike {
 }
 
 /**
+ * A channel hold, as `echo.share()` returns it in `laravel-echo` 2.6.5 and
+ * later.
+ */
+export interface EchoSharedChannelLike {
+  channel: EchoChannelLike;
+  /** Releases this hold. Echo leaves the channel after the last release. */
+  release(): unknown;
+}
+
+/**
  * The parts of a Laravel Echo instance this plugin uses.
  *
  * A real `Echo<'reverb' | 'pusher' | 'ably' | 'socket.io'>` satisfies this, and
@@ -33,6 +43,22 @@ export interface EchoLike {
   encryptedPrivate(name: string): EchoChannelLike;
   join(name: string): EchoChannelLike;
   leaveChannel(name: string): void;
+  /**
+   * Takes a hold on a channel. Available in `laravel-echo` 2.6.5 and later.
+   *
+   * Optional. When present, the plugin holds each channel through it and
+   * releases the hold after the last query on that channel is removed. When
+   * absent, the plugin opens the channel with the constructors above and
+   * calls `leaveChannel`.
+   *
+   * The plugin opens the channel before calling `share()`. Custom connectors
+   * must return the same cached channel for both calls when the channel name
+   * and visibility match.
+   */
+  share?(
+    name: string,
+    visibility?: 'public' | 'private' | 'encrypted' | 'presence'
+  ): EchoSharedChannelLike;
   connectionStatus(): ConnectionStatus;
   connector: {
     onConnectionChange(
@@ -158,10 +184,10 @@ declare module '@pinia/colada' {
 /** One live channel, shared by every entry that named it. */
 interface ChannelSubscription {
   channel: EchoChannelLike;
-  /** Echo's own name for the channel, prefix included — what `leaveChannel` wants. */
-  prefixedName: string;
   /** How many entries are on this channel. The channel is left at zero. */
   entryCount: number;
+  /** Releases the hold, or calls `leaveChannel` when Echo has no `share()`. */
+  leave: () => void;
 }
 
 /** What one cache entry added, and what has to be undone when it is removed. */
@@ -189,6 +215,14 @@ const CHANNEL_PREFIX: Record<EchoChannelVisibility, string> = {
   presence: 'presence-'
 };
 
+/** Maps this plugin's visibility names to the ones `echo.share()` takes. */
+const SHARE_VISIBILITY = {
+  public: 'public',
+  private: 'private',
+  encryptedPrivate: 'encrypted',
+  presence: 'presence'
+} as const satisfies Record<EchoChannelVisibility, string>;
+
 function openChannel(
   echo: EchoLike,
   visibility: EchoChannelVisibility,
@@ -204,6 +238,34 @@ function openChannel(
     default:
       return echo.private(name);
   }
+}
+
+/**
+ * Opens a channel and returns how to give it back.
+ *
+ * With `share()` the plugin takes one hold and releases it later. Echo leaves
+ * the channel after the last holder releases. Without `share()` the plugin
+ * calls `leaveChannel` itself.
+ */
+function acquireChannel(
+  echo: EchoLike,
+  visibility: EchoChannelVisibility,
+  name: string
+): Pick<ChannelSubscription, 'channel' | 'leave'> {
+  if (typeof echo.share === 'function') {
+    // `share()` in laravel-echo 2.6.5 counts the hold before it opens the
+    // channel. If opening throws, that hold stays and nothing can release it.
+    // Opening the channel first lets the error happen without a hold. Echo's
+    // connectors cache channels, so `share()` then returns the same one.
+    openChannel(echo, visibility, name);
+    const held = echo.share(name, SHARE_VISIBILITY[visibility]);
+    return { channel: held.channel, leave: () => void held.release() };
+  }
+  const prefixedName = CHANNEL_PREFIX[visibility] + name;
+  return {
+    channel: openChannel(echo, visibility, name),
+    leave: () => echo.leaveChannel(prefixedName)
+  };
 }
 
 /**
@@ -270,10 +332,12 @@ export function PiniaColadaLaravelEcho(
 
       for (const binding of bindings.values()) {
         if (binding.echoOptions.invalidateOnReconnect === false) continue;
-        void queryCache.invalidateQueries({
-          key: binding.entry.key,
-          exact: true
-        });
+        // Colada 1.x rejects when the refetch fails. The error is already on
+        // the entry's state, so the rejection is dropped here to keep it from
+        // surfacing as an unhandled one.
+        queryCache
+          .invalidateQueries({ key: binding.entry.key, exact: true })
+          .catch(() => {});
       }
     }
 
@@ -331,8 +395,7 @@ export function PiniaColadaLaravelEcho(
       let subscription = subscriptions.get(channelId);
       if (!subscription) {
         subscription = {
-          channel: openChannel(instance, visibility, name),
-          prefixedName: CHANNEL_PREFIX[visibility] + name,
+          ...acquireChannel(instance, visibility, name),
           entryCount: 0
         };
         subscriptions.set(channelId, subscription);
@@ -346,15 +409,21 @@ export function PiniaColadaLaravelEcho(
         listeners: []
       };
 
-      for (const [event, handler] of Object.entries(echoOptions.listen)) {
-        const listener = (payload: never): void => {
-          handler(payload, contextFor(entry, event));
-        };
-        subscription.channel.listen(event, listener);
-        binding.listeners.push([event, listener]);
+      // Stored first so a failing `listen` can be rolled back through `unbind`.
+      bindings.set(entry.keyHash, binding);
+      try {
+        for (const [event, handler] of Object.entries(echoOptions.listen)) {
+          const listener = (payload: never): void => {
+            handler(payload, contextFor(entry, event));
+          };
+          subscription.channel.listen(event, listener);
+          binding.listeners.push([event, listener]);
+        }
+      } catch (error) {
+        unbind(entry);
+        throw error;
       }
 
-      bindings.set(entry.keyHash, binding);
       applyStaleTime(binding);
     }
 
@@ -374,14 +443,19 @@ export function PiniaColadaLaravelEcho(
       // them is removed would make the other one go deaf.
       if (--subscription.entryCount > 0) return;
       subscriptions.delete(binding.channelId);
-      echo?.leaveChannel(subscription.prefixedName);
+      subscription.leave();
     }
 
     queryCache.$onAction(({ name, args, after }) => {
       if (name === 'extend') {
         after(() => bind(args[0]));
       } else if (name === 'remove') {
-        after(() => unbind(args[0]));
+        after(() => {
+          // `remove` also runs for an entry that was already removed and has
+          // since been replaced under the same key. The binding then belongs
+          // to the replacement, which stays bound while the cache holds it.
+          if (!queryCache.get(args[0].key)) unbind(args[0]);
+        });
       } else if (name === 'ensure') {
         after((entry) => {
           const binding = bindings.get(entry.keyHash);
