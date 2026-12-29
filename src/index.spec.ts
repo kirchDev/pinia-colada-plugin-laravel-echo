@@ -3,9 +3,14 @@ import type { UseQueryEntry } from '@pinia/colada';
 import type { ConnectionStatus } from 'laravel-echo';
 import { createPinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createApp, effectScope } from 'vue';
+import { createApp, effectScope, reactive } from 'vue';
 import { PiniaColadaLaravelEcho } from './index';
-import type { EchoChannelLike, EchoLike, EchoSharedChannelLike } from './index';
+import type {
+  EchoChannelLike,
+  EchoEventHandler,
+  EchoLike,
+  EchoSharedChannelLike
+} from './index';
 
 /** Echo's own prefixes, keyed by the visibility names `share()` takes. */
 const SHARE_PREFIX = {
@@ -29,7 +34,7 @@ function createEchoDouble(
     share?: boolean;
     /** Opening any channel throws, as a transport without support would. */
     failOpen?: boolean;
-    /** `listen` throws for this event name. */
+    /** `listen` throws after attaching the callback for this event. */
     failListen?: string;
   } = {}
 ) {
@@ -60,10 +65,10 @@ function createEchoDouble(
     listeners.set(prefixedName, events);
     const channel: EchoChannelLike = {
       listen(event, callback) {
-        if (event === options.failListen) throw new Error('listen failed');
         const set = events.get(event) ?? new Set();
         events.set(event, set);
         set.add(callback);
+        if (event === options.failListen) throw new Error('listen failed');
         return this;
       },
       stopListening(event, callback) {
@@ -283,16 +288,17 @@ describe('PiniaColadaLaravelEcho', () => {
       expect(double.left).toEqual([]);
     });
 
-    it('does nothing when no Echo instance can be resolved', () => {
-      const cache = createHarness(() => null).queryCache;
-
-      expect(() =>
-        cache.ensure({
-          key: ['notifications'],
-          query: noopQuery,
-          echo: { channel: 'orders', listen: { '.OrderUpdated': () => {} } }
-        })
-      ).not.toThrow();
+    it('does not retry a null Echo getter during SSR', () => {
+      const getEcho = vi.fn(() => null);
+      const cache = createHarness(getEcho).queryCache;
+      const options = {
+        key: ['notifications'],
+        query: noopQuery,
+        echo: { channel: 'orders', listen: { '.OrderUpdated': () => {} } }
+      };
+      const entry = cache.ensure(options);
+      expect(cache.ensure(options)).toBe(entry);
+      expect(getEcho).toHaveBeenCalledOnce();
     });
 
     it('leaves every channel and stops listening when the cache scope ends', () => {
@@ -321,6 +327,29 @@ describe('PiniaColadaLaravelEcho', () => {
   });
 
   describe('stale removal', () => {
+    it('never retries a failed subscription for an uncached previous entry', () => {
+      const config = { failOpen: true };
+      const failing = createEchoDouble(config);
+      const cache = createHarness(failing.echo).queryCache;
+      const options = {
+        key: ['orders'],
+        query: noopQuery,
+        echo: { channel: 'orders', listen: {} }
+      };
+      expect(() => cache.ensure(options)).toThrow('channel cannot be opened');
+      const old = cache.get<string>(options.key)!;
+      cache.remove(old);
+      config.failOpen = false;
+
+      // Colada 1.4.0 can return the removed previous entry here. Later
+      // versions ensure a new entry instead. Only a cached entry may bind.
+      const result = cache.ensure(options, old);
+      const cached = cache.caches.get(result.keyHash) === result;
+      expect(failing.opened).toEqual(cached ? ['private-orders'] : []);
+      if (cached) cache.remove(result);
+      expect(failing.left).toEqual(failing.opened);
+    });
+
     it('keeps the channel while the cache holds an entry for the key', () => {
       const onEvent = vi.fn();
       const options = {
@@ -360,6 +389,43 @@ describe('PiniaColadaLaravelEcho', () => {
     };
     const givenBack = (echoDouble: EchoDouble): string[] =>
       share ? echoDouble.released : echoDouble.left;
+
+    it.each(['open', 'listen'])(
+      'retries the same entry exactly once after a failed %s',
+      (failure) => {
+        const config = {
+          share,
+          failOpen: failure === 'open',
+          failListen: failure === 'listen' ? '.Broken' : ''
+        };
+        const failing = createEchoDouble(config);
+        const cache = createHarness(failing.echo).queryCache;
+        const onEvent = vi.fn();
+        const options = {
+          key: ['orders'],
+          query: noopQuery,
+          echo: {
+            channel: 'orders',
+            listen: { '.OrderUpdated': onEvent, '.Broken': () => {} }
+          }
+        };
+        expect(() => cache.ensure(options)).toThrow(
+          config.failOpen ? 'channel cannot be opened' : 'listen failed'
+        );
+        expect(failing.handlerCount('private-orders', '.Broken')).toBe(0);
+        const original = cache.get(options.key);
+        config.failOpen = false;
+        config.failListen = '';
+        const retried = cache.ensure(options);
+        expect(retried).toBe(original);
+        expect(cache.ensure(options, retried)).toBe(retried);
+        failing.emit('private-orders', '.OrderUpdated', {});
+        expect(onEvent).toHaveBeenCalledOnce();
+        cache.remove(retried);
+        expect(givenBack(failing)).toEqual(failing.opened);
+        expect(failing.handlerCount('private-orders', '.OrderUpdated')).toBe(0);
+      }
+    );
 
     it('rolls back listeners and the channel when a later listen() throws', () => {
       const failing = createEchoDouble({ share, failListen: '.Broken' });
@@ -401,6 +467,7 @@ describe('PiniaColadaLaravelEcho', () => {
 
       expect(givenBack(failing)).toEqual([]);
       expect(failing.handlerCount('private-orders', '.OrderUpdated')).toBe(1);
+      expect(failing.handlerCount('private-orders', '.Broken')).toBe(0);
       failing.emit('private-orders', '.OrderUpdated', {});
       expect(onOther).toHaveBeenCalledOnce();
 
@@ -570,7 +637,81 @@ describe('PiniaColadaLaravelEcho', () => {
     });
   });
 
+  describe('reactive query keys', () => {
+    function twoPages() {
+      const filter = reactive({ page: 1 });
+      const listener = vi.fn<EchoEventHandler>();
+      const ensurePage = (query: () => Promise<string>) =>
+        queryCache.ensure({
+          key: ['orders', filter],
+          query,
+          initialData: () => `page ${filter.page}`,
+          echo: {
+            channel: () => `orders.${filter.page}`,
+            listen: { '.Updated': listener }
+          }
+        });
+      const fetchFirst = vi.fn(async () => 'page 1');
+      const fetchSecond = vi.fn(async () => 'page 2');
+      const first = ensurePage(fetchFirst);
+      filter.page = 2;
+      const second = ensurePage(fetchSecond);
+      queryCache.track(first, effectScope(true));
+      queryCache.track(second, effectScope(true));
+      return { first, second, listener, fetchFirst, fetchSecond };
+    }
+
+    it('keeps event reads, writes and invalidation on the original page', async () => {
+      const { first, second, listener, fetchFirst, fetchSecond } = twoPages();
+      double.emit('private-orders.1', '.Updated', {});
+      const context = listener.mock.calls[0]![1];
+      expect(context.entry).toBe(first);
+      expect(context.key).toEqual(['orders', { page: 1 }]);
+      expect(context.getQueryData()).toBe('page 1');
+      context.setQueryData<string>((old) => `${old} updated`);
+      expect(first.state.value.data).toBe('page 1 updated');
+      expect(second.state.value.data).toBe('page 2');
+      await context.invalidate();
+      expect(fetchFirst).toHaveBeenCalledOnce();
+      expect(fetchSecond).not.toHaveBeenCalled();
+    });
+
+    it('refetches each page once on reconnect while both are cached', async () => {
+      const { fetchFirst, fetchSecond } = twoPages();
+      double.setStatus('disconnected');
+      double.setStatus('connected');
+      await vi.waitFor(() => {
+        expect(fetchFirst).toHaveBeenCalledOnce();
+        expect(fetchSecond).toHaveBeenCalledOnce();
+      });
+    });
+  });
+
   describe('event handlers', () => {
+    it('does not let a delayed handler recreate or change a removed entry', async () => {
+      const onEvent = vi.fn<EchoEventHandler>();
+      const options = {
+        key: ['orders'],
+        query: vi.fn(noopQuery),
+        echo: { channel: 'orders', listen: { '.Updated': onEvent } }
+      };
+      const original = queryCache.ensure(options);
+      double.emit('private-orders', '.Updated', {});
+      const context = onEvent.mock.calls[0]![1];
+      queryCache.remove(original);
+      context.setQueryData('late');
+      expect(queryCache.get(options.key)).toBeUndefined();
+
+      const replacement = queryCache.ensure(options);
+      queryCache.track(replacement, effectScope(true));
+      queryCache.setQueryData(options.key, 'replacement');
+      context.setQueryData('late');
+      expect(context.getQueryData()).toBeUndefined();
+      expect(replacement.state.value.data).toBe('replacement');
+      await context.invalidate();
+      expect(options.query).not.toHaveBeenCalled();
+    });
+
     it('hands the payload and a working cache handle to the listener', () => {
       queryCache.ensure({
         key: ['notifications'],

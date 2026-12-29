@@ -19,8 +19,9 @@ Settled decisions — do not quietly undo them (ADRs in `docs/99.adr/`):
 
 Traps in the lifecycle hooks:
 
-- `remove` also fires for an entry that was removed earlier and replaced under the same key. Unbind only when `queryCache.get(key)` returns nothing.
-- A throwing `listen()` is rolled back through `unbind`, so the binding is stored before the listeners are registered.
+- An entry's `key` may contain a reactive filter that has since changed. Use `entry.keyHash` for cache identity and recover the original key with `JSON.parse(entry.keyHash)` for event helpers and reconnects, as Colada does during hydration.
+- `remove` also fires for an entry that was removed earlier and replaced under the same key. Unbind only when `queryCache.caches.has(entry.keyHash)` is false.
+- A throwing `listen()` is rolled back through `unbind`, so the binding is stored before the listeners are registered. Colada extends each entry once. Only retry a failed setup on a later `ensure` if the cache still holds that exact entry.
 - `echo.share()` in `laravel-echo` 2.6.5 counts the hold before it opens the channel. The plugin opens the channel through its constructor first, so a failed open leaves no hold.
 
 Trap: `queryCache.ensure()` assigns a **fresh options object on every call**, so a relaxed `staleTime` on `entry.options` is lost on the next render. The plugin hooks `ensure` and re-applies, tracking the patched object's identity.

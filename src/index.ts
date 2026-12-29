@@ -93,7 +93,7 @@ export type EchoChannelVisibility =
 export interface EchoEventContext {
   /** The event name that fired, as written in `listen`. */
   event: string;
-  /** The key of the entry this listener belongs to. */
+  /** The key at the time the cache entry was created, including any filters. */
   key: EntryKey;
   /** The entry itself, for the rare case the handles below are not enough. */
   entry: UseQueryEntry;
@@ -193,6 +193,7 @@ interface ChannelSubscription {
 /** What one cache entry added, and what has to be undone when it is removed. */
 interface EntryBinding {
   entry: UseQueryEntry;
+  key: EntryKey;
   echoOptions: UseQueryEchoOptions;
   channelId: string;
   listeners: Array<[event: string, handler: (payload: never) => void]>;
@@ -292,6 +293,7 @@ export function PiniaColadaLaravelEcho(
   return ({ queryCache, scope }) => {
     const subscriptions = new Map<string, ChannelSubscription>();
     const bindings = new Map<string, EntryBinding>();
+    const failedBindings = new WeakSet<UseQueryEntry>();
 
     let echo: EchoLike | null = null;
     let stopConnectionListener: (() => void) | undefined;
@@ -336,7 +338,7 @@ export function PiniaColadaLaravelEcho(
         // the entry's state, so the rejection is dropped here to keep it from
         // surfacing as an unhandled one.
         queryCache
-          .invalidateQueries({ key: binding.entry.key, exact: true })
+          .invalidateQueries({ key: binding.key, exact: true })
           .catch(() => {});
       }
     }
@@ -368,16 +370,28 @@ export function PiniaColadaLaravelEcho(
       }
     }
 
-    function contextFor(entry: UseQueryEntry, event: string): EchoEventContext {
+    function contextFor(
+      binding: EntryBinding,
+      event: string
+    ): EchoEventContext {
+      const { entry, key } = binding;
+      // An async handler can finish after removal, even after another entry
+      // has taken the same key. setQueryData would create a missing entry.
+      const isBound = () => bindings.get(entry.keyHash) === binding;
       return {
         event,
-        key: entry.key,
+        key,
         entry,
         queryCache,
-        setQueryData: (data) => queryCache.setQueryData(entry.key, data),
-        getQueryData: () => queryCache.getQueryData(entry.key),
+        setQueryData: (data) => {
+          if (isBound()) queryCache.setQueryData(key, data);
+        },
+        getQueryData: () =>
+          isBound() ? queryCache.getQueryData(key) : undefined,
         invalidate: () =>
-          queryCache.invalidateQueries({ key: entry.key, exact: true })
+          isBound()
+            ? queryCache.invalidateQueries({ key, exact: true })
+            : Promise.resolve()
       };
     }
 
@@ -391,40 +405,48 @@ export function PiniaColadaLaravelEcho(
       const visibility = echoOptions.visibility ?? 'private';
       const name = toValue(echoOptions.channel);
       const channelId = `${visibility}:${name}`;
+      // A reactive filter in entry.key can already point at the next page.
+      // Recover the original key exactly as Colada does during hydration.
+      const key: EntryKey = JSON.parse(entry.keyHash);
 
-      let subscription = subscriptions.get(channelId);
-      if (!subscription) {
-        subscription = {
-          ...acquireChannel(instance, visibility, name),
-          entryCount: 0
-        };
-        subscriptions.set(channelId, subscription);
-      }
-      subscription.entryCount++;
-
-      const binding: EntryBinding = {
-        entry,
-        echoOptions,
-        channelId,
-        listeners: []
-      };
-
-      // Stored first so a failing `listen` can be rolled back through `unbind`.
-      bindings.set(entry.keyHash, binding);
       try {
+        let subscription = subscriptions.get(channelId);
+        if (!subscription) {
+          subscription = {
+            ...acquireChannel(instance, visibility, name),
+            entryCount: 0
+          };
+          subscriptions.set(channelId, subscription);
+        }
+        subscription.entryCount++;
+
+        const binding: EntryBinding = {
+          entry,
+          key,
+          echoOptions,
+          channelId,
+          listeners: []
+        };
+
+        // Store first so a failing `listen` can be rolled back through `unbind`.
+        bindings.set(entry.keyHash, binding);
         for (const [event, handler] of Object.entries(echoOptions.listen)) {
           const listener = (payload: never): void => {
-            handler(payload, contextFor(entry, event));
+            handler(payload, contextFor(binding, event));
           };
-          subscription.channel.listen(event, listener);
+          // A connector may attach the callback before throwing.
           binding.listeners.push([event, listener]);
+          subscription.channel.listen(event, listener);
         }
+        applyStaleTime(binding);
+        failedBindings.delete(entry);
       } catch (error) {
+        // Colada caches the entry before calling `extend` and never extends it
+        // again. A later `ensure` can retry this particular failed subscription.
+        failedBindings.add(entry);
         unbind(entry);
         throw error;
       }
-
-      applyStaleTime(binding);
     }
 
     function unbind(entry: UseQueryEntry): void {
@@ -454,12 +476,19 @@ export function PiniaColadaLaravelEcho(
           // `remove` also runs for an entry that was already removed and has
           // since been replaced under the same key. The binding then belongs
           // to the replacement, which stays bound while the cache holds it.
-          if (!queryCache.get(args[0].key)) unbind(args[0]);
+          if (!queryCache.caches.has(args[0].keyHash)) unbind(args[0]);
         });
       } else if (name === 'ensure') {
         after((entry) => {
           const binding = bindings.get(entry.keyHash);
-          if (binding) applyStaleTime(binding);
+          if (binding?.entry === entry) {
+            applyStaleTime(binding);
+          } else if (
+            failedBindings.has(entry) &&
+            queryCache.caches.get(entry.keyHash) === entry
+          ) {
+            bind(entry);
+          }
         });
       }
     });

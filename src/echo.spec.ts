@@ -3,7 +3,7 @@ import Echo from 'laravel-echo';
 import type { Broadcaster } from 'laravel-echo';
 import { createPinia } from 'pinia';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
-import { createApp, effectScope } from 'vue';
+import { createApp, effectScope, reactive } from 'vue';
 import { PiniaColadaLaravelEcho } from './index';
 import type { EchoLike } from './index';
 
@@ -218,6 +218,51 @@ describe('with the real laravel-echo', () => {
       }
     );
 
+    it('leaves the old page after collection and keeps the new page live', async () => {
+      vi.useFakeTimers();
+      const { pusher, queryCache } = createHarness();
+      try {
+        const filter = reactive({ page: 1 });
+        const ensurePage = () =>
+          queryCache.ensure({
+            key: ['orders', filter],
+            query: noopQuery,
+            gcTime: 10,
+            echo: {
+              channel: () => `orders.${filter.page}`,
+              listen: {
+                '.Updated': (value: string, ctx) => ctx.setQueryData(value)
+              }
+            }
+          });
+        const scope = effectScope(true);
+        const first = ensurePage();
+        queryCache.track(first, scope);
+        filter.page = 2;
+        const second = ensurePage();
+        queryCache.track(second, scope);
+        queryCache.untrack(first, scope);
+        pusher.broadcast('private-orders.2', 'Updated', 'page two');
+
+        await vi.advanceTimersByTimeAsync(10);
+        expect(queryCache.caches.has(first.keyHash)).toBe(false);
+        expect(queryCache.caches.get(second.keyHash)).toBe(second);
+        pusher.broadcast('private-orders.1', 'Updated', 'late page one');
+        expect(second.state.value.data).toBe('page two');
+        expect(queryCache.caches.has(first.keyHash)).toBe(false);
+        expect(pusher.log).toEqual([
+          'subscribe private-orders.1',
+          'subscribe private-orders.2',
+          'unsubscribe private-orders.1'
+        ]);
+        pusher.broadcast('private-orders.2', 'Updated', 'still live');
+        expect(second.state.value.data).toBe('still live');
+      } finally {
+        queryCache.$dispose();
+        vi.useRealTimers();
+      }
+    });
+
     it('keeps no hold on a channel that failed to open', () => {
       const { pusher, queryCache } = createHarness();
       const options = {
@@ -235,7 +280,8 @@ describe('with the real laravel-echo', () => {
 
       // Once the transport can open it, the channel is given back in full.
       pusher.failSubscribe.clear();
-      const entry = queryCache.ensure({ ...options, key: ['orders', 'retry'] });
+      const entry = queryCache.ensure(options);
+      expect(queryCache.ensure(options)).toBe(entry);
       queryCache.remove(entry);
 
       expect(pusher.log).toEqual([
