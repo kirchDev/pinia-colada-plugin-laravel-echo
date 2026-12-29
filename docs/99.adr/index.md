@@ -14,3 +14,4 @@ For a published plugin that mostly means the shape of its public surface: a peer
 | [ADR-0001](0001-peer-on-laravel-echo-not-the-vue-wrapper.md)           | Peer on laravel-echo, not the Vue wrapper          | accepted | 2026-09-06 |
 | [ADR-0002](0002-pass-the-echo-instance-into-the-factory.md)            | Pass the Echo instance into the factory            | accepted | 2026-09-06 |
 | [ADR-0003](0003-keep-the-event-context-free-of-the-query-data-type.md) | Keep the event context free of the query data type | accepted | 2026-09-06 |
+| [ADR-0004](0004-use-echo-share-when-available.md)                      | Use Echo's shared channel API when available       | accepted | 2026-12-29 |
