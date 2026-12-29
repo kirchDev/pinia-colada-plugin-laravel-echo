@@ -19,7 +19,7 @@ cd pinia-colada-plugin-laravel-echo
 pnpm install   # also wires the husky hooks
 ```
 
-`pnpm check` is what CI runs — keep it green before you push. `pnpm check:fix` auto-fixes lint and format; the other scripts are in `package.json`. Tests mock Echo, no server needed.
+`pnpm check` is what CI runs — keep it green before you push. `pnpm check:fix` auto-fixes lint and format; the other scripts are in `package.json`. Tests need no server. `src/index.spec.ts` uses an Echo double. `src/echo.spec.ts` runs the real `laravel-echo` on a fake Pusher client.
 
 ## Branching & PRs
 
