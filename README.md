@@ -16,7 +16,7 @@
 
 ```ts
 useQuery({
-  key: ['notifications', 'list'],
+  key: () => ['notifications', 'list', userId.value],
   query: () => $fetch('/me/notifications'),
   echo: {
     channel: () => `App.Models.User.${userId.value}`,
@@ -116,7 +116,7 @@ Events keep the cache current as long as they arrive, so a live query often need
 
 ```ts
 useQuery({
-  key: ['notifications', 'list'],
+  key: () => ['notifications', 'list', userId.value],
   query: () => $fetch('/me/notifications'),
   staleTime: 30_000, // what applies whenever the socket is down
   echo: {
